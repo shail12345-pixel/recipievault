@@ -2,8 +2,8 @@
 
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft, Check, ChefHat, ClipboardPaste, Copy, ExternalLink, Facebook, Globe, Heart,
-  HelpCircle, Instagram, Music2, Pencil, Plus, Search, Trash2, X, Youtube,
+  ArrowLeft, Check, ChefHat, ClipboardPaste, Copy, Facebook, Globe, Heart,
+  HelpCircle, Instagram, Music2, Pencil, Play, Plus, Search, Trash2, X, Youtube,
 } from "lucide-react";
 import { recipesFromText, recipesToText } from "./moveRecipes";
 import { isUntouchedSample } from "./oldSamples";
@@ -62,7 +62,15 @@ function formatDate(ms: number) {
 }
 
 function savedLabel(recipe: Recipe) {
-  return recipe.createdAt > 0 ? `${recipe.source} · Saved ${formatDate(recipe.createdAt)}` : recipe.source;
+  if (recipe.createdAt <= 0) return recipe.source;
+  const saved = new Date(recipe.createdAt);
+  const yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  let when = formatDate(recipe.createdAt);
+  if (saved.toDateString() === new Date().toDateString()) when = "today";
+  else if (saved.toDateString() === yesterday.toDateString()) when = "yesterday";
+  else if (saved.getFullYear() !== new Date().getFullYear()) when += `, ${saved.getFullYear()}`;
+  return `${recipe.source}, ${when}`;
 }
 
 // The first version had a category, cooking time and servings. Keep them as a line in the notes.
@@ -360,19 +368,16 @@ export default function RecipeVault() {
         <main className="page">
           <header className="topbar">
             <div className="brand">
-              <span className="brand-mark" aria-hidden="true">r</span>
+              <span className="brand-mark" aria-hidden="true" />
               <span className="brand-name">RecipeVault</span>
             </div>
-            <button className="icon-btn" onClick={openHelp} aria-label="How to use RecipeVault">
-              <HelpCircle size={24} />
+            <button className="help-btn" onClick={openHelp}>
+              <HelpCircle size={22} aria-hidden="true" /> Help
             </button>
           </header>
 
           <section className="hero">
             <h1>Your recipes</h1>
-            <p className="subtle">
-              {ready ? (recipes.length === 1 ? "1 saved recipe" : `${recipes.length} saved recipes`) : "\u00a0"}
-            </p>
             <button className="btn btn-primary btn-block" onClick={startSave}>
               <Plus size={22} strokeWidth={2.5} /> Save a recipe
             </button>
@@ -386,35 +391,34 @@ export default function RecipeVault() {
                   <input
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Search your recipes"
+                    placeholder="Search by name or ingredient"
                     aria-label="Search your recipes"
                   />
                   {query && (
                     <button className="clear" onClick={() => setQuery("")} aria-label="Clear search"><X size={18} /></button>
                   )}
                 </label>
-                <div className="chips" role="tablist">
-                  <button role="tab" aria-selected={!favoritesOnly} className={`chip ${!favoritesOnly ? "chip-on" : ""}`} onClick={() => setFavoritesOnly(false)}>All</button>
-                  <button role="tab" aria-selected={favoritesOnly} className={`chip ${favoritesOnly ? "chip-on" : ""}`} onClick={() => setFavoritesOnly(true)}>
-                    <Heart size={16} /> Favorites
-                  </button>
+                <div className="filters">
+                  <button aria-pressed={!favoritesOnly} onClick={() => setFavoritesOnly(false)}>All {recipes.length}</button>
+                  <button aria-pressed={favoritesOnly} onClick={() => setFavoritesOnly(true)}>Favorites {recipes.filter((r) => r.favorite).length}</button>
                 </div>
               </div>
 
-              <ul className="list">
-                {visible.map((r) => (
-                  <li key={r.id}>
-                    <button className="row" onClick={() => setOpenId(r.id)}>
-                      <SourceTile source={r.source} />
-                      <span className="row-text">
-                        <span className="row-title">{r.name}</span>
-                        <span className="row-meta">{savedLabel(r)}</span>
-                      </span>
-                      {r.favorite && <Heart className="row-heart" size={20} fill="currentColor" aria-label="Favorite" />}
-                    </button>
-                  </li>
-                ))}
-              </ul>
+              {visible.length > 0 && (
+                <ul className="list">
+                  {visible.map((r) => (
+                    <li key={r.id}>
+                      <button className="row" onClick={() => setOpenId(r.id)}>
+                        <span className="row-text">
+                          <span className="row-title">{r.name}</span>
+                          <span className="meta"><SourceIcon source={r.source} /> {savedLabel(r)}</span>
+                        </span>
+                        {r.favorite && <Heart className="row-heart" size={22} fill="currentColor" role="img" aria-label="Favorite" />}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
               {visible.length === 0 && (
                 <p className="no-results">{favoritesOnly && !query ? "No favorites yet. Tap the heart on a recipe to add it here." : "No recipes match your search."}</p>
               )}
@@ -501,10 +505,10 @@ export default function RecipeVault() {
         <BottomSheet title="How to save a video" onClose={closeSheet} onTapOutside={tapOutside}>
           <p className="help-lead">Every app has a <b>Share</b> button. Tap it, then tap <b>Copy link</b>.</p>
           <ul className="help-list">
-            <li><SourceTile source="Instagram" /><span><b>Instagram</b>Tap the paper plane under the video, then <b>Copy link</b>.</span></li>
-            <li><SourceTile source="YouTube" /><span><b>YouTube</b>Tap <b>Share</b>, then <b>Copy link</b>.</span></li>
-            <li><SourceTile source="TikTok" /><span><b>TikTok</b>Tap the arrow on the right side, then <b>Copy link</b>.</span></li>
-            <li><SourceTile source="Facebook" /><span><b>Facebook</b>Tap <b>Share</b>, then <b>Copy link</b>.</span></li>
+            <li><SourceIcon source="Instagram" /><span><b>Instagram</b>Tap the paper plane under the video, then <b>Copy link</b>.</span></li>
+            <li><SourceIcon source="YouTube" /><span><b>YouTube</b>Tap <b>Share</b>, then <b>Copy link</b>.</span></li>
+            <li><SourceIcon source="TikTok" /><span><b>TikTok</b>Tap the arrow on the right side, then <b>Copy link</b>.</span></li>
+            <li><SourceIcon source="Facebook" /><span><b>Facebook</b>Tap <b>Share</b>, then <b>Copy link</b>.</span></li>
           </ul>
           <p className="help-lead">Then come back here, tap <b>Save a recipe</b>, and tap <b>Paste link</b>.</p>
           <div className="tip">
@@ -530,13 +534,9 @@ export default function RecipeVault() {
   );
 }
 
-function SourceTile({ source }: { source: Source }) {
+function SourceIcon({ source }: { source: Source }) {
   const { className, Icon } = SOURCE_STYLE[source];
-  return (
-    <span className={`tile ${className}`} aria-hidden="true">
-      <Icon size={24} />
-    </span>
-  );
+  return <Icon className={`source-icon ${className}`} size={18} aria-hidden="true" />;
 }
 
 function RecipePage(props: {
@@ -568,44 +568,46 @@ function RecipePage(props: {
         </button>
       </header>
 
-      <section className="detail-head">
-        <div className="detail-meta"><SourceTile source={recipe.source} /> {savedLabel(recipe)}</div>
-        <h1>{recipe.name}</h1>
+      {/* The whole recipe sits on one card, like an index card from a recipe box. */}
+      <article className="recipe-card">
+        <header className="card-head">
+          <h1>{recipe.name}</h1>
+          <p className="meta"><SourceIcon source={recipe.source} /> {savedLabel(recipe)}</p>
+        </header>
+
         {recipe.sourceUrl && (
-          <a className="btn btn-primary btn-block" href={recipe.sourceUrl} target="_blank" rel="noreferrer">
-            <ExternalLink size={22} /> Watch the video
-          </a>
+          <div className="card-part">
+            <a className="btn btn-primary btn-block" href={recipe.sourceUrl} target="_blank" rel="noreferrer">
+              <Play size={22} aria-hidden="true" /> Watch the video
+            </a>
+          </div>
         )}
-      </section>
 
-      {hasDetails ? (
-        <>
-          {recipe.ingredients.length > 0 && (
-            <section className="block">
-              <h2>Ingredients</h2>
-              <ul className="ingredients">{recipe.ingredients.map((item, i) => <li key={i}>{item}</li>)}</ul>
-            </section>
-          )}
-          {recipe.steps.length > 0 && (
-            <section className="block">
-              <h2>Steps</h2>
-              <ol className="steps">{recipe.steps.map((step, i) => <li key={i}><span className="num">{i + 1}</span><span>{step}</span></li>)}</ol>
-            </section>
-          )}
-        </>
-      ) : (
-        <section className="block soft">
-          <p>Want the ingredients and steps right here while you cook?</p>
-          <button className="btn btn-secondary" onClick={props.onEdit}><Pencil size={20} /> Add ingredients &amp; steps</button>
-        </section>
-      )}
-
-      {recipe.notes && (
-        <section className="block notes">
-          <h2>Notes</h2>
-          <p>{recipe.notes}</p>
-        </section>
-      )}
+        {recipe.ingredients.length > 0 && (
+          <section>
+            <h2>Ingredients</h2>
+            <ul className="ingredients">{recipe.ingredients.map((item, i) => <li key={i}>{item}</li>)}</ul>
+          </section>
+        )}
+        {recipe.steps.length > 0 && (
+          <section>
+            <h2>Steps</h2>
+            <ol className="steps">{recipe.steps.map((step, i) => <li key={i}><span className="num">{i + 1}</span><span>{step}</span></li>)}</ol>
+          </section>
+        )}
+        {!hasDetails && (
+          <div className="card-part">
+            <p>Want the ingredients and steps here while you cook?</p>
+            <button className="btn btn-secondary btn-block" onClick={props.onEdit}><Pencil size={20} aria-hidden="true" /> Add ingredients and steps</button>
+          </div>
+        )}
+        {recipe.notes && (
+          <section>
+            <h2>Notes</h2>
+            <p className="notes">{recipe.notes}</p>
+          </section>
+        )}
+      </article>
 
       <section className="detail-actions">
         {hasDetails && <button className="btn btn-secondary" onClick={props.onEdit}><Pencil size={20} /> Edit</button>}
@@ -704,9 +706,17 @@ function BottomSheet({ title, onClose, onTapOutside, children }: {
     return () => { document.removeEventListener("keydown", onKey); document.body.style.overflow = ""; };
   }, [onClose]);
 
+  // Screen readers and keyboards should start inside the sheet, then go back to where they were.
+  const sheetRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    sheetRef.current?.focus();
+    return () => before?.focus();
+  }, []);
+
   return (
     <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onTapOutside(); }}>
-      <section className="sheet" role="dialog" aria-modal="true" aria-label={title}>
+      <section ref={sheetRef} tabIndex={-1} className="sheet" role="dialog" aria-modal="true" aria-label={title}>
         <div className="sheet-head">
           <h2>{title}</h2>
           <button className="icon-btn" onClick={onClose} aria-label="Close"><X size={24} /></button>
