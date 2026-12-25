@@ -3,8 +3,9 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft, Check, ChefHat, ClipboardPaste, Copy, Facebook, Globe, Heart,
-  HelpCircle, Instagram, Music2, Pencil, Play, Plus, Search, Trash2, X, Youtube,
+  HelpCircle, Instagram, Music2, Pencil, Play, Plus, ScrollText, Search, Trash2, X, Youtube,
 } from "lucide-react";
+import { cleanYouTubeUrl } from "./lib/youtube";
 import { recipesFromText, recipesToText } from "./moveRecipes";
 import { isUntouchedSample } from "./oldSamples";
 
@@ -145,6 +146,12 @@ export default function RecipeVault() {
 
   const [confirmDelete, setConfirmDelete] = useState(false);
 
+  // Reading a recipe from its video. The result goes into the edit sheet, so it's checked before it's saved.
+  const [reading, setReading] = useState(false);
+  const [readError, setReadError] = useState("");
+  const [draft, setDraft] = useState<Pick<Recipe, "name" | "ingredients" | "steps"> | null>(null);
+  const readRequest = useRef<AbortController | null>(null);
+
   useEffect(() => {
     setRecipes(loadRecipes());
     setReady(true);
@@ -192,13 +199,53 @@ export default function RecipeVault() {
     setSheet("help");
   }
 
+  function stopReading() {
+    readRequest.current?.abort();
+    readRequest.current = null;
+    setReading(false);
+    setReadError("");
+  }
+
+  async function readFromVideo() {
+    if (!openRecipe) return;
+    stopReading();
+    const request = new AbortController();
+    readRequest.current = request;
+    setReading(true);
+    try {
+      const response = await fetch("/api/recipe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: openRecipe.sourceUrl }),
+        signal: request.signal,
+      });
+      const result = await response.json().catch(() => ({}));
+      if (request.signal.aborted) return;
+      if (response.ok) {
+        // Keep the name the person typed. Only replace the one we made up when they left it empty.
+        const madeUpName = openRecipe.name.startsWith(`${openRecipe.source} recipe, `);
+        openEdit();
+        setDraft({ ...result, name: (madeUpName && result.name) || openRecipe.name });
+      } else {
+        setReadError(result.error || "We couldn't read this video. Please try again.");
+      }
+    } catch {
+      if (request.signal.aborted) return;
+      setReadError("No answer. Check your internet and try again.");
+    }
+    setReading(false);
+  }
+
   function openEdit() {
+    stopReading();
+    setDraft(null);
     setEditError("");
     setAskDiscard(false);
     setSheet("edit");
   }
 
   function closeRecipe() {
+    stopReading();
     setOpenId(null);
     setConfirmDelete(false);
   }
@@ -309,6 +356,8 @@ export default function RecipeVault() {
     };
     setRecipes((current) => [recipe, ...current]);
     setSheet(null);
+    // YouTube recipes open right away, because the next step is getting the recipe from the video.
+    if (cleanYouTubeUrl(url)) setOpenId(recipe.id);
     setToast("Recipe saved");
   }
 
@@ -345,6 +394,7 @@ export default function RecipeVault() {
 
   function deleteOpen() {
     if (!openRecipe) return;
+    stopReading();
     setRecipes((current) => current.filter((r) => r.id !== openRecipe.id));
     setOpenId(null);
     setConfirmDelete(false);
@@ -360,6 +410,9 @@ export default function RecipeVault() {
           onBack={closeRecipe}
           onFavorite={() => toggleFavorite(openRecipe.id)}
           onEdit={openEdit}
+          onRead={readFromVideo}
+          reading={reading}
+          readError={readError}
           onAskDelete={() => setConfirmDelete(true)}
           onCancelDelete={() => setConfirmDelete(false)}
           onDelete={deleteOpen}
@@ -471,15 +524,16 @@ export default function RecipeVault() {
       )}
 
       {sheet === "edit" && openRecipe && (
-        <BottomSheet title="Edit recipe" onClose={closeSheet} onTapOutside={tapOutside}>
+        <BottomSheet title={draft ? "Check the recipe" : "Edit recipe"} onClose={closeSheet} onTapOutside={tapOutside}>
           <form ref={editForm} onSubmit={saveEdit} className="form">
-            <label className="field"><span>Name</span><input name="name" defaultValue={openRecipe.name} /></label>
+            {draft && <p className="check-note">AI wrote this from the video, and it can make mistakes. Check it, especially the amounts, then tap <b>Save changes</b>.</p>}
+            <label className="field"><span>Name</span><input name="name" defaultValue={(draft || openRecipe).name} /></label>
             <label className="field"><span>Video link</span><input name="sourceUrl" defaultValue={openRecipe.sourceUrl} inputMode="url" /></label>
             <label className="field"><span>Ingredients <small>(one per line)</small></span>
-              <textarea name="ingredients" rows={5} defaultValue={openRecipe.ingredients.join("\n")} placeholder={"2 cups rice\n1 onion"} />
+              <textarea name="ingredients" rows={5} defaultValue={(draft || openRecipe).ingredients.join("\n")} placeholder={"2 cups rice\n1 onion"} />
             </label>
             <label className="field"><span>Steps <small>(one per line)</small></span>
-              <textarea name="steps" rows={5} defaultValue={openRecipe.steps.join("\n")} placeholder={"Wash the rice\nFry the onion until golden"} />
+              <textarea name="steps" rows={5} defaultValue={(draft || openRecipe).steps.join("\n")} placeholder={"Wash the rice\nFry the onion until golden"} />
             </label>
             <label className="field"><span>Notes</span>
               <textarea name="notes" rows={3} defaultValue={openRecipe.notes} placeholder="Less chili next time" />
@@ -545,6 +599,9 @@ function RecipePage(props: {
   onBack: () => void;
   onFavorite: () => void;
   onEdit: () => void;
+  onRead: () => void;
+  reading: boolean;
+  readError: string;
   onAskDelete: () => void;
   onCancelDelete: () => void;
   onDelete: () => void;
@@ -598,7 +655,16 @@ function RecipePage(props: {
         {!hasDetails && (
           <div className="card-part">
             <p>Want the ingredients and steps here while you cook?</p>
-            <button className="btn btn-secondary btn-block" onClick={props.onEdit}><Pencil size={20} aria-hidden="true" /> Add ingredients and steps</button>
+            {cleanYouTubeUrl(recipe.sourceUrl) && (
+              <div>
+                <button className="btn btn-secondary btn-block" onClick={props.onRead} disabled={props.reading}>
+                  {props.reading ? "Reading the video" : <><ScrollText size={20} aria-hidden="true" /> Get them from the video</>}
+                </button>
+                <div role="status">{props.reading && <p className="read-note">This can take a minute. Keep this page open.</p>}</div>
+              </div>
+            )}
+            {props.readError && <p className="error" role="alert">{props.readError}</p>}
+            <button className="btn btn-secondary btn-block" onClick={props.onEdit}><Pencil size={20} aria-hidden="true" /> {cleanYouTubeUrl(recipe.sourceUrl) ? "Type them in" : "Add ingredients and steps"}</button>
           </div>
         )}
         {recipe.notes && (

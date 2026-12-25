@@ -10,6 +10,7 @@ I started it as a way for my mom to save recipes. It's made for older parents, a
 
 - Saves a video from its link and works out which app it came from
 - Lets you add ingredients, steps and notes later
+- Can read the recipe from a YouTube video with AI, for you to check before saving
 - Searches by name, ingredient, note or app
 - Keeps favorites in their own list
 - Shows how to find "Copy link" in each app
@@ -46,6 +47,8 @@ npm run dev
 
 Then open http://localhost:3000.
 
+Reading recipes with AI needs a [Gemini API key](https://aistudio.google.com/apikey). Copy `.env.example` to `.env.local` and put the key in it. Everything else works without one. When someone uses this feature, the video's link is sent to Google.
+
 To check the code before pushing:
 
 ```bash
@@ -59,6 +62,9 @@ npm run build
 | --- | --- |
 | `app/RecipeVault.tsx` | The whole app: list, search, recipe page and pop-up sheets |
 | `app/globals.css` | All the styles |
+| `app/api/recipe/route.ts` | The server code that gets a recipe from a video |
+| `app/lib/readRecipe.ts` | Asks the AI. The only file that talks to it |
+| `app/lib/youtube.ts` | Checks YouTube links |
 | `app/moveRecipes.ts` | Turns recipes into text and back, for moving them |
 | `app/oldSamples.ts` | Sample recipes from the first version, used to clean up old data |
 | `app/manifest.ts` | Home screen and Android sharing settings |
