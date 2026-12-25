@@ -26,10 +26,13 @@ export async function POST(request: Request) {
     if (!recipe.isRecipe) return problem("We couldn't find a recipe in this video. You can type it in yourself.", 422);
     return Response.json(recipe);
   } catch (error) {
-    // The details go to the server log. The person using the app gets a simple message.
-    console.error("Reading the recipe failed:", error);
-    const status = (error as { status?: number; statusCode?: number } | null)?.status ?? (error as { statusCode?: number } | null)?.statusCode;
+    // The real reason goes to the server log. The person using the app gets a simple message.
+    const { status, body, name, message } = error as { status?: number; body?: string; name?: string; message?: string };
+    const reason = `${name} ${status ?? ""} ${body || message}`.replace(/\s+/g, " ").slice(0, 600);
+    console.error("Reading the recipe failed:", reason);
     if (status === 429) return problem("Too many videos were read today. Please try again tomorrow.", 429);
+    if (status === 401 || status === 403 || reason.includes("API_KEY_INVALID")) return problem("The AI key isn't working.", 503);
+    if (/timeout|timed out|abort/i.test(reason)) return problem("This video took too long to read. Please try a shorter one.", 504);
     return problem("We couldn't read this video. Please try again, or type the recipe in yourself.", 502);
   }
 }
