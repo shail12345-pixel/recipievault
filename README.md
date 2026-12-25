@@ -10,7 +10,8 @@ I started it as a way for my mom to save recipes. It's made for older parents, a
 
 - Saves a video from its link and works out which app it came from
 - Lets you add ingredients, steps and notes later
-- Can read the recipe from a YouTube video with AI, for you to check before saving
+- Can read the recipe from a video with AI, for you to check before saving. YouTube works from the link. For Facebook, Instagram and TikTok, you upload a screen recording
+- Marks ingredient amounts as "(estimated)" when the video didn't give them
 - Searches by name, ingredient, note or app
 - Keeps favorites in their own list
 - Shows how to find "Copy link" in each app
@@ -47,7 +48,9 @@ npm run dev
 
 Then open http://localhost:3000.
 
-Reading recipes with AI needs a [Gemini API key](https://aistudio.google.com/apikey). Copy `.env.example` to `.env.local` and put the key in it. Everything else works without one. When someone uses this feature, the video's link is sent to Google.
+Reading recipes with AI needs a [Gemini API key](https://aistudio.google.com/apikey). Copy `.env.example` to `.env.local` and put the key in it. Everything else works without one. When someone uses this feature, the YouTube link or the uploaded recording is sent to Google. Uploads go straight from the browser to Google, because Vercel only accepts about 4.5 MB. They're deleted once the recipe is read, or by Google within 48 hours.
+
+To stop strangers from using up the key, uploads are limited to 200 MB and 5 minutes, and each person gets about 15 videos an hour. The server's count isn't exact, so also add a Vercel firewall rule: if the request path equals `/api/recipe`, rate limit to 10 requests every 10 minutes for each IP address.
 
 To check the code before pushing:
 
@@ -63,7 +66,13 @@ npm run build
 | `app/RecipeVault.tsx` | The whole app: list, search, recipe page and pop-up sheets |
 | `app/globals.css` | All the styles |
 | `app/api/recipe/route.ts` | The server code that gets a recipe from a video |
-| `app/lib/readRecipe.ts` | Asks the AI. The only file that talks to it |
+| `app/api/upload/route.ts` | Creates upload links for videos and checks when they're ready |
+| `app/lib/readRecipe.ts` | The AI's instructions, and the only file that asks it for a recipe |
+| `app/lib/videoFile.ts` | Handles uploaded videos on Google's side |
+| `app/lib/getRecipe.ts` | The browser's side: uploads the video and asks for the recipe |
+| `app/lib/ingredients.ts` | Turns ingredients into text and finds estimated amounts |
+| `app/lib/limits.ts` | Size and hourly limits |
+| `app/lib/server.ts` | Helpers shared by the server routes |
 | `app/lib/youtube.ts` | Checks YouTube links |
 | `app/moveRecipes.ts` | Turns recipes into text and back, for moving them |
 | `app/oldSamples.ts` | Sample recipes from the first version, used to clean up old data |

@@ -3,8 +3,10 @@
 import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft, Check, ChefHat, ClipboardPaste, Copy, Facebook, Globe, Heart,
-  HelpCircle, Instagram, Music2, Pencil, Play, Plus, ScrollText, Search, Trash2, X, Youtube,
+  HelpCircle, Instagram, Music2, Pencil, Play, Plus, ScrollText, Search, Trash2, Upload, X, Youtube,
 } from "lucide-react";
+import { getRecipe, Problem, uploadVideo, waitUntilReady, type Draft } from "./lib/getRecipe";
+import { splitEstimate } from "./lib/ingredients";
 import { cleanYouTubeUrl } from "./lib/youtube";
 import { recipesFromText, recipesToText } from "./moveRecipes";
 import { isUntouchedSample } from "./oldSamples";
@@ -23,7 +25,7 @@ export type Recipe = {
   createdAt: number; // 0 or less means we don't know the date (moved from the first version)
 };
 
-type Sheet = null | "save" | "edit" | "help" | "move";
+type Sheet = null | "save" | "edit" | "help" | "move" | "upload";
 
 const STORAGE_KEY = "recipevault-v2";
 const OLD_STORAGE_KEY = "recipevault-recipes-v1";
@@ -148,8 +150,10 @@ export default function RecipeVault() {
 
   // Reading a recipe from its video. The result goes into the edit sheet, so it's checked before it's saved.
   const [reading, setReading] = useState(false);
+  const [uploadPercent, setUploadPercent] = useState<number | null>(null); // null when nothing is uploading
+  const [uploadedFile, setUploadedFile] = useState(""); // kept after an error, so trying again skips the upload
   const [readError, setReadError] = useState("");
-  const [draft, setDraft] = useState<Pick<Recipe, "name" | "ingredients" | "steps"> | null>(null);
+  const [draft, setDraft] = useState<Draft | null>(null);
   const readRequest = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -203,37 +207,59 @@ export default function RecipeVault() {
     readRequest.current?.abort();
     readRequest.current = null;
     setReading(false);
+    setUploadPercent(null);
     setReadError("");
   }
 
-  async function readFromVideo() {
+  // Runs one of the two ways to get a recipe, then opens the result to be checked.
+  async function readWith(getDraft: (signal: AbortSignal) => Promise<Draft>) {
     if (!openRecipe) return;
     stopReading();
     const request = new AbortController();
     readRequest.current = request;
     setReading(true);
+    // Keep the screen on, because phones stop uploads when they lock. Not every phone allows this.
+    const screenOn = await navigator.wakeLock?.request("screen").catch(() => null);
     try {
-      const response = await fetch("/api/recipe", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ url: openRecipe.sourceUrl }),
-        signal: request.signal,
-      });
-      const result = await response.json().catch(() => ({}));
+      const result = await getDraft(request.signal);
       if (request.signal.aborted) return;
-      if (response.ok) {
-        // Keep the name the person typed. Only replace the one we made up when they left it empty.
-        const madeUpName = openRecipe.name.startsWith(`${openRecipe.source} recipe, `);
-        openEdit();
-        setDraft({ ...result, name: (madeUpName && result.name) || openRecipe.name });
-      } else {
-        setReadError(result.error || "We couldn't read this video. Please try again.");
-      }
-    } catch {
+      // Keep the name the person typed. Only replace the one we made up when they left it empty.
+      const madeUpName = openRecipe.name.startsWith(`${openRecipe.source} recipe, `);
+      openEdit();
+      setDraft({ ...result, name: (madeUpName && result.name) || openRecipe.name });
+    } catch (error) {
       if (request.signal.aborted) return;
-      setReadError("No answer. Check your internet and try again.");
+      stopReading();
+      if (error instanceof Problem && !error.canRetry) setUploadedFile("");
+      setReadError(error instanceof Problem ? error.message : "No answer. Check your internet and try again.");
+    } finally {
+      screenOn?.release();
     }
-    setReading(false);
+  }
+
+  function readFromLink() {
+    if (openRecipe) readWith((signal) => getRecipe({ url: openRecipe.sourceUrl }, signal));
+  }
+
+  function readFromUpload(video?: File) {
+    readWith(async (signal) => {
+      let file = uploadedFile;
+      if (video) {
+        setUploadedFile("");
+        setUploadPercent(0);
+        file = await uploadVideo(video, signal, setUploadPercent);
+        setUploadPercent(null);
+        setUploadedFile(file);
+      }
+      await waitUntilReady(file, signal);
+      return getRecipe({ file }, signal);
+    });
+  }
+
+  function openUpload() {
+    stopReading();
+    setUploadedFile("");
+    setSheet("upload");
   }
 
   function openEdit() {
@@ -266,12 +292,16 @@ export default function RecipeVault() {
   function closeSheet() {
     if (sheet === "help") setSheet(helpFrom);
     else if (sheet === "edit" && editHasChanges()) setAskDiscard(true);
-    else setSheet(null);
+    else {
+      if (sheet === "upload") stopReading();
+      setSheet(null);
+    }
   }
 
   // Tapping outside is easy to do by accident, so it never throws away something typed.
   function tapOutside() {
     if (sheet === "save" && (link || name)) return;
+    if (sheet === "upload" && reading) return;
     closeSheet();
   }
 
@@ -356,8 +386,8 @@ export default function RecipeVault() {
     };
     setRecipes((current) => [recipe, ...current]);
     setSheet(null);
-    // YouTube recipes open right away, because the next step is getting the recipe from the video.
-    if (cleanYouTubeUrl(url)) setOpenId(recipe.id);
+    // Open it right away, because the next step is getting the recipe from the video.
+    if (url) setOpenId(recipe.id);
     setToast("Recipe saved");
   }
 
@@ -410,9 +440,9 @@ export default function RecipeVault() {
           onBack={closeRecipe}
           onFavorite={() => toggleFavorite(openRecipe.id)}
           onEdit={openEdit}
-          onRead={readFromVideo}
+          onRead={cleanYouTubeUrl(openRecipe.sourceUrl) ? readFromLink : openUpload}
           reading={reading}
-          readError={readError}
+          readError={sheet === "upload" ? "" : readError}
           onAskDelete={() => setConfirmDelete(true)}
           onCancelDelete={() => setConfirmDelete(false)}
           onDelete={deleteOpen}
@@ -526,12 +556,10 @@ export default function RecipeVault() {
       {sheet === "edit" && openRecipe && (
         <BottomSheet title={draft ? "Check the recipe" : "Edit recipe"} onClose={closeSheet} onTapOutside={tapOutside}>
           <form ref={editForm} onSubmit={saveEdit} className="form">
-            {draft && <p className="check-note">AI wrote this from the video, and it can make mistakes. Check it, especially the amounts, then tap <b>Save changes</b>.</p>}
+            {draft && <p className="check-note">AI wrote this from the video, and it can make mistakes. Check it, especially the amounts, then tap <b>Save changes</b>. {draft.ingredients.some((line) => splitEstimate(line).estimate) && <>The video didn&apos;t give the amounts marked <span className="estimate">(estimated)</span>, so those are suggestions.</>}</p>}
             <label className="field"><span>Name</span><input name="name" defaultValue={(draft || openRecipe).name} /></label>
             <label className="field"><span>Video link</span><input name="sourceUrl" defaultValue={openRecipe.sourceUrl} inputMode="url" /></label>
-            <label className="field"><span>Ingredients <small>(one per line)</small></span>
-              <textarea name="ingredients" rows={5} defaultValue={(draft || openRecipe).ingredients.join("\n")} placeholder={"2 cups rice\n1 onion"} />
-            </label>
+            <IngredientsField lines={(draft || openRecipe).ingredients} showList={!!draft} />
             <label className="field"><span>Steps <small>(one per line)</small></span>
               <textarea name="steps" rows={5} defaultValue={(draft || openRecipe).steps.join("\n")} placeholder={"Wash the rice\nFry the onion until golden"} />
             </label>
@@ -552,6 +580,19 @@ export default function RecipeVault() {
               <button type="submit" className="btn btn-primary btn-block"><Check size={22} strokeWidth={2.5} /> Save changes</button>
             </div>
           </form>
+        </BottomSheet>
+      )}
+
+      {sheet === "upload" && openRecipe && (
+        <BottomSheet title="Get recipe from video" onClose={closeSheet} onTapOutside={tapOutside}>
+          <UploadVideo
+            reading={reading}
+            percent={uploadPercent}
+            error={readError}
+            canRetry={!!uploadedFile}
+            onChoose={readFromUpload}
+            onRetry={() => readFromUpload()}
+          />
         </BottomSheet>
       )}
 
@@ -591,6 +632,100 @@ export default function RecipeVault() {
 function SourceIcon({ source }: { source: Source }) {
   const { className, Icon } = SOURCE_STYLE[source];
   return <Icon className={`source-icon ${className}`} size={18} aria-hidden="true" />;
+}
+
+// Shows guessed amounts in a lighter color, so people know to check them.
+function IngredientText({ line }: { line: string }) {
+  const { estimate, rest } = splitEstimate(line);
+  return <>{estimate && <span className="estimate">{estimate} </span>}{rest}</>;
+}
+
+// Text boxes can only have one color. So on the "Check the recipe" screen the ingredients are a list first,
+// and turn into a text box when someone wants to change them.
+function IngredientsField({ lines, showList }: { lines: string[]; showList: boolean }) {
+  const [editing, setEditing] = useState(!showList);
+  return (
+    <>
+      {!editing && (
+        <div className="field">
+          <span>Ingredients</span>
+          <ul className="check-list">{lines.map((line, i) => <li key={i}><IngredientText line={line} /></li>)}</ul>
+          <button type="button" className="btn btn-secondary btn-block" onClick={() => setEditing(true)}><Pencil size={20} aria-hidden="true" /> Change ingredients</button>
+        </div>
+      )}
+      <label className="field" hidden={!editing}><span>Ingredients <small>(one per line)</small></span>
+        <textarea name="ingredients" rows={showList ? Math.max(5, lines.length + 1) : 5} defaultValue={lines.join("\n")} placeholder={"2 cups rice\n1 onion"} />
+      </label>
+    </>
+  );
+}
+
+function UploadVideo(props: {
+  reading: boolean;
+  percent: number | null;
+  error: string;
+  canRetry: boolean;
+  onChoose: (video: File) => void;
+  onRetry: () => void;
+}) {
+  const picker = useRef<HTMLInputElement>(null);
+  return (
+    <div className="form">
+      {props.reading ? (
+        <div className="block">
+          <h2 role="status">{props.percent === null ? "Reading the video…" : "Uploading…"}</h2>
+          {props.percent !== null && (
+            <>
+              <progress max={100} value={props.percent} aria-label="Upload progress" />
+              <p>{props.percent}% uploaded</p>
+            </>
+          )}
+          <p>This can take a few minutes. Keep this page open.</p>
+        </div>
+      ) : (
+        <>
+          <p>We can&apos;t open Facebook, Instagram or TikTok videos ourselves. Record your screen while the video plays, then upload the recording.</p>
+          <div className="block">
+            <h2>On an iPhone</h2>
+            <ol className="steps upload-steps">
+              <li><span className="num">1</span><span>Swipe down from the top right corner to open <b>Control Center</b>.</span></li>
+              <li><span className="num">2</span><span>Tap the <b>record button</b>, a circle with a dot in it. If it&apos;s not there, tap <b>+</b>, then <b>Add a Control</b>, and pick <b>Screen Recording</b>.</span></li>
+              <li><span className="num">3</span><span>Play the whole video with the sound on. If the recipe is written under it, scroll through that too.</span></li>
+              <li><span className="num">4</span><span>Tap the red button at the top of the screen to stop.</span></li>
+              <li><span className="num">5</span><span>Come back here, tap <b>Upload video</b> and choose it from <b>Photos</b>.</span></li>
+            </ol>
+          </div>
+          <div className="block">
+            <h2>On an Android phone</h2>
+            <ol className="steps upload-steps">
+              <li><span className="num">1</span><span>Swipe down twice from the top and tap <b>Screen record</b>.</span></li>
+              <li><span className="num">2</span><span>Turn on <b>device audio</b> or <b>media sounds</b>, then tap <b>Start</b>.</span></li>
+              <li><span className="num">3</span><span>Play the whole video. If the recipe is written under it, scroll through that too.</span></li>
+              <li><span className="num">4</span><span>Swipe down and tap <b>Stop</b>.</span></li>
+              <li><span className="num">5</span><span>Come back here, tap <b>Upload video</b> and choose the recording.</span></li>
+            </ol>
+          </div>
+          <p className="move-note">The recording goes to Google&apos;s AI to be read and is deleted within 2 days. Don&apos;t record anything private, like messages.</p>
+          <div className="sheet-foot">
+            {props.error && <p className="error" role="alert">{props.error}</p>}
+            {props.error && props.canRetry && <button className="btn btn-secondary btn-block" onClick={props.onRetry}>Try again with the same video</button>}
+            <button className="btn btn-primary btn-block" onClick={() => picker.current?.click()}><Upload size={22} aria-hidden="true" /> Upload video</button>
+          </div>
+        </>
+      )}
+      <input
+        ref={picker}
+        type="file"
+        accept="video/*"
+        hidden
+        onChange={(event) => {
+          const video = event.target.files?.[0];
+          event.target.value = "";
+          if (video) props.onChoose(video);
+        }}
+      />
+    </div>
+  );
 }
 
 function RecipePage(props: {
@@ -643,7 +778,7 @@ function RecipePage(props: {
         {recipe.ingredients.length > 0 && (
           <section>
             <h2>Ingredients</h2>
-            <ul className="ingredients">{recipe.ingredients.map((item, i) => <li key={i}>{item}</li>)}</ul>
+            <ul className="ingredients">{recipe.ingredients.map((item, i) => <li key={i}><IngredientText line={item} /></li>)}</ul>
           </section>
         )}
         {recipe.steps.length > 0 && (
@@ -663,8 +798,16 @@ function RecipePage(props: {
                 <div role="status">{props.reading && <p className="read-note">This can take a minute. Keep this page open.</p>}</div>
               </div>
             )}
+            {recipe.sourceUrl && !cleanYouTubeUrl(recipe.sourceUrl) && (
+              <div>
+                <button className="btn btn-secondary btn-block" onClick={props.onRead}>
+                  <ScrollText size={20} aria-hidden="true" /> Get recipe from video
+                </button>
+                <p className="read-note">For Facebook and Instagram videos, upload a screen recording and we&apos;ll write the recipe for you.</p>
+              </div>
+            )}
             {props.readError && <p className="error" role="alert">{props.readError}</p>}
-            <button className="btn btn-secondary btn-block" onClick={props.onEdit}><Pencil size={20} aria-hidden="true" /> {cleanYouTubeUrl(recipe.sourceUrl) ? "Type them in" : "Add ingredients and steps"}</button>
+            <button className="btn btn-secondary btn-block" onClick={props.onEdit}><Pencil size={20} aria-hidden="true" /> {recipe.sourceUrl ? "Type them in" : "Add ingredients and steps"}</button>
           </div>
         )}
         {recipe.notes && (
