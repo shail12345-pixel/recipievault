@@ -1,15 +1,16 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
-  ArrowLeft, Check, ChefHat, ClipboardPaste, ExternalLink, Facebook, Globe, Heart,
+  ArrowLeft, Check, ChefHat, ClipboardPaste, Copy, ExternalLink, Facebook, Globe, Heart,
   HelpCircle, Instagram, Music2, Pencil, Plus, Search, Trash2, X, Youtube,
 } from "lucide-react";
+import { recipesFromText, recipesToText } from "./moveRecipes";
 import { isUntouchedSample } from "./oldSamples";
 
 type Source = "Instagram" | "YouTube" | "TikTok" | "Facebook" | "Website" | "My kitchen";
 
-type Recipe = {
+export type Recipe = {
   id: string;
   name: string;
   sourceUrl: string;
@@ -18,10 +19,10 @@ type Recipe = {
   steps: string[];
   notes: string;
   favorite: boolean;
-  createdAt: number;
+  createdAt: number; // 0 or less means we don't know the date (moved from the first version)
 };
 
-type Sheet = null | "save" | "edit" | "help";
+type Sheet = null | "save" | "edit" | "help" | "move";
 
 const STORAGE_KEY = "recipevault-v2";
 const OLD_STORAGE_KEY = "recipevault-recipes-v1";
@@ -46,13 +47,32 @@ function detectSource(url: string): Source {
 }
 
 // Copied or shared text sometimes has words around the link, so pull out just the URL.
+// Links typed without "https://" get it added, otherwise the browser would look for them inside our own site.
 function findUrl(text: string): string {
-  const match = text.match(/https?:\/\/[^\s]+/i);
-  return match ? match[0].replace(/[).,]+$/, "") : "";
+  const full = text.match(/https?:\/\/[^\s]+/i);
+  if (full) return full[0].replace(/[).,]+$/, "");
+  const known = text.match(/(?:[a-z0-9-]+\.)*(?:instagram\.com|instagr\.am|youtube\.com|youtu\.be|tiktok\.com|facebook\.com|fb\.watch)\/[^\s]+/i);
+  if (known) return "https://" + known[0].replace(/[).,]+$/, "");
+  const typed = text.trim();
+  return /^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s]*)?$/i.test(typed) ? "https://" + typed : "";
 }
 
 function formatDate(ms: number) {
   return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
+function savedLabel(recipe: Recipe) {
+  return recipe.createdAt > 0 ? `${recipe.source} · Saved ${formatDate(recipe.createdAt)}` : recipe.source;
+}
+
+// The first version had a category, cooking time and servings. Keep them as a line in the notes.
+function oldNotes(r: Record<string, unknown>): string {
+  const extra = [
+    r.category ? String(r.category) : "",
+    Number(r.time) > 0 ? `${Number(r.time)} minutes` : "",
+    Number(r.servings) > 0 ? `serves ${Number(r.servings)}` : "",
+  ].filter(Boolean).join(", ");
+  return [String(r.notes || ""), extra].filter(Boolean).join("\n");
 }
 
 function newId() {
@@ -81,9 +101,9 @@ function loadRecipes(): Recipe[] {
             source: detectSource(sourceUrl),
             ingredients: Array.isArray(r.ingredients) ? (r.ingredients as string[]) : [],
             steps: Array.isArray(r.steps) ? (r.steps as string[]) : [],
-            notes: String(r.notes || ""),
+            notes: oldNotes(r),
             favorite: Boolean(r.favorite),
-            createdAt: Date.now() - i,
+            createdAt: -i, // no real date, but keeps the old order
           };
         });
     }
@@ -107,6 +127,14 @@ export default function RecipeVault() {
   const [name, setName] = useState("");
   const [saveError, setSaveError] = useState("");
 
+  // Help can open on top of the save sheet, so remember where to go back to.
+  const [helpFrom, setHelpFrom] = useState<Sheet>(null);
+
+  // Edit sheet
+  const editForm = useRef<HTMLFormElement>(null);
+  const [editError, setEditError] = useState("");
+  const [askDiscard, setAskDiscard] = useState(false);
+
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   useEffect(() => {
@@ -122,7 +150,7 @@ export default function RecipeVault() {
       const title = params.get("title") || "";
       setName(findUrl(title) ? "" : title);
       setSheet("save");
-      window.history.replaceState(null, "", window.location.pathname);
+      window.history.replaceState(window.history.state, "", window.location.pathname);
     }
   }, []);
 
@@ -147,9 +175,93 @@ export default function RecipeVault() {
     const q = query.trim().toLowerCase();
     return recipes
       .filter((r) => !favoritesOnly || r.favorite)
-      .filter((r) => !q || `${r.name} ${r.ingredients.join(" ")} ${r.notes}`.toLowerCase().includes(q))
+      .filter((r) => !q || `${r.name} ${r.source} ${r.ingredients.join(" ")} ${r.notes}`.toLowerCase().includes(q))
       .sort((a, b) => b.createdAt - a.createdAt);
   }, [recipes, query, favoritesOnly]);
+
+  function openHelp() {
+    setHelpFrom(sheet);
+    setSheet("help");
+  }
+
+  function openEdit() {
+    setEditError("");
+    setAskDiscard(false);
+    setSheet("edit");
+  }
+
+  function closeRecipe() {
+    setOpenId(null);
+    setConfirmDelete(false);
+  }
+
+  function editHasChanges() {
+    if (!editForm.current || !openRecipe) return false;
+    const data = new FormData(editForm.current);
+    const text = (key: string) => String(data.get(key) || "").replace(/\r\n/g, "\n");
+    return (
+      text("name") !== openRecipe.name ||
+      text("sourceUrl") !== openRecipe.sourceUrl ||
+      text("ingredients") !== openRecipe.ingredients.join("\n") ||
+      text("steps") !== openRecipe.steps.join("\n") ||
+      text("notes") !== openRecipe.notes
+    );
+  }
+
+  function closeSheet() {
+    if (sheet === "help") setSheet(helpFrom);
+    else if (sheet === "edit" && editHasChanges()) setAskDiscard(true);
+    else setSheet(null);
+  }
+
+  // Tapping outside is easy to do by accident, so it never throws away something typed.
+  function tapOutside() {
+    if (sheet === "save" && (link || name)) return;
+    closeSheet();
+  }
+
+  // Make the phone's Back button close what's open instead of leaving RecipeVault.
+  // While something is open we keep one extra history entry, and Back uses it up.
+  const somethingOpen = !!openRecipe || sheet !== null;
+  const [backPresses, setBackPresses] = useState(0);
+  const skipNextBack = useRef(false);
+  const goBack = useRef(() => {});
+
+  useEffect(() => {
+    goBack.current = () => {
+      if (sheet) closeSheet();
+      else if (openRecipe) closeRecipe();
+    };
+  });
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (skipNextBack.current) skipNextBack.current = false;
+      else goBack.current();
+      setBackPresses((n) => n + 1);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
+    if (!ready || skipNextBack.current) return;
+    const hasExtraEntry = Boolean(window.history.state?.recipeVaultOpen);
+    if (somethingOpen && !hasExtraEntry) {
+      window.history.pushState({ ...window.history.state, recipeVaultOpen: true }, "");
+    } else if (!somethingOpen && hasExtraEntry) {
+      skipNextBack.current = true;
+      window.history.back();
+    }
+  }, [ready, somethingOpen, backPresses]);
+
+  function addMovedRecipes(moved: Recipe[]) {
+    const have = new Set(recipes.map((r) => r.id));
+    const added = moved.filter((r) => !have.has(r.id) && have.add(r.id));
+    setRecipes((current) => [...current, ...added]);
+    setSheet(null);
+    setToast(added.length === 0 ? "Already here" : added.length === 1 ? "1 recipe added" : `${added.length} recipes added`);
+  }
 
   function startSave() {
     setLink("");
@@ -172,7 +284,11 @@ export default function RecipeVault() {
 
   function saveNew(event: FormEvent) {
     event.preventDefault();
-    const url = findUrl(link) || link.trim();
+    const url = findUrl(link);
+    if (link.trim() && !url) {
+      setSaveError("That doesn't look like a link. Copy the video's link and paste it again.");
+      return;
+    }
     const source = detectSource(url);
     const finalName = name.trim() || (url ? `${source} recipe, ${formatDate(Date.now())}` : "");
     if (!finalName) {
@@ -194,7 +310,13 @@ export default function RecipeVault() {
     const data = new FormData(event.currentTarget);
     const lines = (key: string) =>
       String(data.get(key) || "").split("\n").map((l) => l.trim()).filter(Boolean);
-    const url = String(data.get("sourceUrl") || "").trim();
+    const typedUrl = String(data.get("sourceUrl") || "").trim();
+    const url = findUrl(typedUrl);
+    if (typedUrl && !url) {
+      setAskDiscard(false);
+      setEditError("The video link doesn't look right. Paste it again, or leave it empty.");
+      return;
+    }
     const updated: Recipe = {
       ...openRecipe,
       name: String(data.get("name") || "").trim() || openRecipe.name,
@@ -227,9 +349,9 @@ export default function RecipeVault() {
         <RecipePage
           recipe={openRecipe}
           confirmDelete={confirmDelete}
-          onBack={() => { setOpenId(null); setConfirmDelete(false); }}
+          onBack={closeRecipe}
           onFavorite={() => toggleFavorite(openRecipe.id)}
-          onEdit={() => setSheet("edit")}
+          onEdit={openEdit}
           onAskDelete={() => setConfirmDelete(true)}
           onCancelDelete={() => setConfirmDelete(false)}
           onDelete={deleteOpen}
@@ -241,7 +363,7 @@ export default function RecipeVault() {
               <span className="brand-mark" aria-hidden="true">r</span>
               <span className="brand-name">RecipeVault</span>
             </div>
-            <button className="icon-btn" onClick={() => setSheet("help")} aria-label="How to use RecipeVault">
+            <button className="icon-btn" onClick={openHelp} aria-label="How to use RecipeVault">
               <HelpCircle size={24} />
             </button>
           </header>
@@ -286,7 +408,7 @@ export default function RecipeVault() {
                       <SourceTile source={r.source} />
                       <span className="row-text">
                         <span className="row-title">{r.name}</span>
-                        <span className="row-meta">{r.source} · Saved {formatDate(r.createdAt)}</span>
+                        <span className="row-meta">{savedLabel(r)}</span>
                       </span>
                       {r.favorite && <Heart className="row-heart" size={20} fill="currentColor" aria-label="Favorite" />}
                     </button>
@@ -307,14 +429,15 @@ export default function RecipeVault() {
                 <li><span className="num">2</span><span>Come back here and tap <b>Save a recipe</b>.</span></li>
                 <li><span className="num">3</span><span>Tap <b>Paste link</b>, give it a name, and you&apos;re done.</span></li>
               </ol>
-              <button className="link-btn" onClick={() => setSheet("help")}>Show me where Copy link is</button>
+              <button className="link-btn" onClick={openHelp}>Show me where Copy link is</button>
+              <button className="link-btn" onClick={() => setSheet("move")}>Bring over recipes I already saved</button>
             </section>
           )}
         </main>
       )}
 
       {sheet === "save" && (
-        <BottomSheet title="Save a recipe" onClose={() => setSheet(null)}>
+        <BottomSheet title="Save a recipe" onClose={closeSheet} onTapOutside={tapOutside}>
           <form onSubmit={saveNew} className="form">
             <button type="button" className="btn btn-paste btn-block" onClick={pasteLink}>
               <ClipboardPaste size={22} /> Paste link
@@ -338,14 +461,14 @@ export default function RecipeVault() {
             </label>
             {saveError && <p className="error" role="alert">{saveError}</p>}
             <button type="submit" className="btn btn-primary btn-block"><Check size={22} strokeWidth={2.5} /> Save</button>
-            <button type="button" className="link-btn" onClick={() => setSheet("help")}>How do I copy a video&apos;s link?</button>
+            <button type="button" className="link-btn" onClick={openHelp}>How do I copy a video&apos;s link?</button>
           </form>
         </BottomSheet>
       )}
 
       {sheet === "edit" && openRecipe && (
-        <BottomSheet title="Edit recipe" onClose={() => setSheet(null)}>
-          <form onSubmit={saveEdit} className="form">
+        <BottomSheet title="Edit recipe" onClose={closeSheet} onTapOutside={tapOutside}>
+          <form ref={editForm} onSubmit={saveEdit} className="form">
             <label className="field"><span>Name</span><input name="name" defaultValue={openRecipe.name} /></label>
             <label className="field"><span>Video link</span><input name="sourceUrl" defaultValue={openRecipe.sourceUrl} inputMode="url" /></label>
             <label className="field"><span>Ingredients <small>(one per line)</small></span>
@@ -357,13 +480,25 @@ export default function RecipeVault() {
             <label className="field"><span>Notes</span>
               <textarea name="notes" rows={3} defaultValue={openRecipe.notes} placeholder="Less chili next time" />
             </label>
-            <button type="submit" className="btn btn-primary btn-block"><Check size={22} strokeWidth={2.5} /> Save changes</button>
+            <div className="sheet-foot">
+              {editError && <p className="error" role="alert">{editError}</p>}
+              {askDiscard && (
+                <div className="confirm" role="alert">
+                  <p>You have changes that aren&apos;t saved.</p>
+                  <div className="confirm-row">
+                    <button type="button" className="btn btn-secondary" onClick={() => setAskDiscard(false)}>Keep editing</button>
+                    <button type="button" className="btn btn-danger" onClick={() => setSheet(null)}>Don&apos;t save</button>
+                  </div>
+                </div>
+              )}
+              <button type="submit" className="btn btn-primary btn-block"><Check size={22} strokeWidth={2.5} /> Save changes</button>
+            </div>
           </form>
         </BottomSheet>
       )}
 
       {sheet === "help" && (
-        <BottomSheet title="How to save a video" onClose={() => setSheet(null)}>
+        <BottomSheet title="How to save a video" onClose={closeSheet} onTapOutside={tapOutside}>
           <p className="help-lead">Every app has a <b>Share</b> button. Tap it, then tap <b>Copy link</b>.</p>
           <ul className="help-list">
             <li><SourceTile source="Instagram" /><span><b>Instagram</b>Tap the paper plane under the video, then <b>Copy link</b>.</span></li>
@@ -374,9 +509,19 @@ export default function RecipeVault() {
           <p className="help-lead">Then come back here, tap <b>Save a recipe</b>, and tap <b>Paste link</b>.</p>
           <div className="tip">
             <b>Tip: put RecipeVault on your home screen</b>
-            <p>iPhone: in Safari, tap the Share button, then <b>Add to Home Screen</b>.<br />Android: in Chrome, tap ⋮, then <b>Add to Home screen</b>. After that, RecipeVault shows up when you tap Share in other apps.</p>
+            <p><b>iPhone:</b> In Safari, tap the Share button, then <b>Add to Home Screen</b>. The new icon starts with an empty list. To bring over recipes you saved in Safari, tap <b>Move my recipes</b> below.</p>
+            <p><b>Android:</b> In Chrome, tap ⋮, then <b>Add to Home screen</b>. After that, you can tap Share on a video and pick RecipeVault.</p>
+            <button className="btn btn-secondary btn-block" onClick={() => setSheet("move")}>Move my recipes</button>
           </div>
-          <button className="btn btn-primary btn-block" onClick={() => setSheet(null)}>Got it</button>
+          <div className="sheet-foot">
+            <button className="btn btn-primary btn-block" onClick={closeSheet}>Got it</button>
+          </div>
+        </BottomSheet>
+      )}
+
+      {sheet === "move" && (
+        <BottomSheet title="Move my recipes" onClose={closeSheet} onTapOutside={tapOutside}>
+          <MoveRecipes recipes={recipes} onAdd={addMovedRecipes} />
         </BottomSheet>
       )}
 
@@ -424,7 +569,7 @@ function RecipePage(props: {
       </header>
 
       <section className="detail-head">
-        <div className="detail-meta"><SourceTile source={recipe.source} /> {recipe.source} · Saved {formatDate(recipe.createdAt)}</div>
+        <div className="detail-meta"><SourceTile source={recipe.source} /> {savedLabel(recipe)}</div>
         <h1>{recipe.name}</h1>
         {recipe.sourceUrl && (
           <a className="btn btn-primary btn-block" href={recipe.sourceUrl} target="_blank" rel="noreferrer">
@@ -480,7 +625,78 @@ function RecipePage(props: {
   );
 }
 
-function BottomSheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
+function MoveRecipes({ recipes, onAdd }: { recipes: Recipe[]; onAdd: (moved: Recipe[]) => void }) {
+  const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const [pasted, setPasted] = useState("");
+  const [error, setError] = useState("");
+
+  async function copyAll() {
+    try {
+      await navigator.clipboard.writeText(recipesToText(recipes));
+      setCopied(true);
+      setCopyFailed(false);
+    } catch {
+      setCopyFailed(true);
+    }
+  }
+
+  function add(text: string) {
+    const moved = recipesFromText(text);
+    if (moved && moved.length > 0) onAdd(moved);
+    else setError("No recipes found. Tap Copy my recipes in the place where you saved them, then come back and paste.");
+  }
+
+  async function pasteAll() {
+    setError("");
+    try {
+      add(await navigator.clipboard.readText());
+    } catch {
+      setError("Your phone didn't allow pasting. Press and hold the box below, then tap Paste.");
+    }
+  }
+
+  return (
+    <div className="form">
+      <div className="block">
+        <h2>1. Where your recipes are now</h2>
+        {recipes.length > 0 ? (
+          <>
+            <button className="btn btn-primary btn-block" onClick={copyAll}><Copy size={22} /> Copy my recipes</button>
+            {copied && <p className="detected" role="status"><Check size={18} /> Copied. Now open the other RecipeVault.</p>}
+            {copyFailed && (
+              <label className="field">
+                <span>Press and hold, tap Select All, then Copy</span>
+                <textarea readOnly rows={4} value={recipesToText(recipes)} />
+              </label>
+            )}
+          </>
+        ) : (
+          <p>There are no recipes here yet. Open RecipeVault where you saved them, like Safari. Tap the question mark at the top, then <b>Move my recipes</b>, then <b>Copy my recipes</b>.</p>
+        )}
+      </div>
+      <div className="block">
+        <h2>2. Where you want them</h2>
+        <p>Open this page there, then tap the button.</p>
+        <button className="btn btn-paste btn-block" onClick={pasteAll}><ClipboardPaste size={22} /> Paste my recipes</button>
+        <label className="field">
+          <span>Or paste them here</span>
+          <textarea rows={2} value={pasted} onChange={(e) => { setPasted(e.target.value); setError(""); }} placeholder="Press and hold to paste" />
+        </label>
+        {pasted.trim() && <button className="btn btn-secondary btn-block" onClick={() => add(pasted)}>Add these recipes</button>}
+        {error && <p className="error" role="alert">{error}</p>}
+      </div>
+      <p className="move-note">Nothing gets deleted. To keep a backup, copy your recipes and paste them into a message to yourself.</p>
+    </div>
+  );
+}
+
+function BottomSheet({ title, onClose, onTapOutside, children }: {
+  title: string;
+  onClose: () => void;
+  onTapOutside: () => void;
+  children: React.ReactNode;
+}) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
     document.addEventListener("keydown", onKey);
@@ -489,7 +705,7 @@ function BottomSheet({ title, onClose, children }: { title: string; onClose: () 
   }, [onClose]);
 
   return (
-    <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+    <div className="backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onTapOutside(); }}>
       <section className="sheet" role="dialog" aria-modal="true" aria-label={title}>
         <div className="sheet-head">
           <h2>{title}</h2>
