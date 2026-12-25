@@ -1,69 +1,65 @@
 # RecipeVault
 
-A Next.js starter for a personal recipe collection. Built for local development in VS Code and deployment on Vercel.
+RecipeVault saves the recipe videos you find on Instagram, YouTube, TikTok and Facebook, so you can find them again when you want to cook.
 
-## What works in this first version
+I started it as a way for my mom to save recipes. It's made for older parents, aunties and uncles who aren't very comfortable with tech, so the text is large, the buttons are big and saving a recipe takes a few taps.
 
-- Responsive cookbook interface
-- Starter recipes with editorial food photography
-- Search by recipe name, category, or ingredient
-- Category filters and favorites
-- Add, edit, and delete recipes
-- Store ingredients, method, time, servings, notes, and original social post URL
-- Browser-local persistence using `localStorage`
+**Try it:** [recipievault.vercel.app](https://recipievault.vercel.app)
 
-## What is not connected yet
+## What it does
 
-- User accounts
-- Cloud database / cross-device sync
-- Automatic extraction from TikTok, Instagram, or YouTube
-- Grocery list
+- Saves a video from its link and works out which app it came from
+- Lets you add ingredients, steps and notes later
+- Searches by name, ingredient, note or app
+- Keeps favorites in their own list
+- Shows how to find "Copy link" in each app
+- Can be added to an iPhone or Android home screen
+- On Android, once it's installed, you can share a video straight to it
+- Copies all your recipes as text, to back them up or move them to another browser
 
-The social-post URL is stored as a source reference. Pasting a link does not yet extract video content. That needs a server-side API and a supported content/transcription pipeline.
+## Where recipes are stored
 
-## Run it in VS Code
+Recipes are saved in your browser with `localStorage`. There are no accounts and no database, so recipes don't sync between devices. Clearing the browser's data deletes them.
 
-1. Install Node.js (the current LTS release).
-2. Extract this ZIP and open the `recipevault` folder in VS Code.
-3. Open **Terminal → New Terminal**.
-4. Run:
+On iPhone, Safari and the home screen app keep separate lists. To bring recipes across, tap **?**, then **Move my recipes**.
+
+RecipeVault saves the link to a video, not the video itself. If the original post is deleted, the link stops working.
+
+## Built with
+
+- [Next.js 15](https://nextjs.org) and React 19
+- TypeScript
+- Plain CSS
+- [Lucide](https://lucide.dev) icons
+- Vercel for hosting
+
+## Run it on your computer
+
+You need [Node.js](https://nodejs.org) (the current LTS version).
 
 ```bash
+git clone https://github.com/shail12345-pixel/recipievault.git
+cd recipievault
 npm install
 npm run dev
 ```
 
-5. Open http://localhost:3000
+Then open http://localhost:3000.
 
-## Deploy to Vercel
+To check the code before pushing:
 
-1. Create a GitHub repository and push this folder.
-2. Sign in to Vercel and choose **Add New → Project**.
-3. Import the GitHub repository.
-4. Keep the detected Next.js settings and click **Deploy**.
-
-No environment variables are required for this local-storage prototype.
-
-## Next engineering steps
-
-1. Add Supabase Auth and Postgres so recipes belong to signed-in users.
-2. Move recipe storage from `localStorage` to Supabase.
-3. Add a server-side import endpoint. Do not put private API keys in browser code.
-4. Build a recipe extraction pipeline that handles permitted public content, captions, transcripts, and user-provided text.
-5. Add a review step so the user can correct ingredients and measurements before saving.
-
-## Project structure
-
-```text
-recipevault/
-  app/
-    globals.css
-    layout.tsx
-    page.tsx
-  public/
-  eslint.config.mjs
-  next.config.ts
-  package.json
-  tsconfig.json
-  README.md
+```bash
+npm run lint
+npm run build
 ```
+
+## Where things are
+
+| File | What's in it |
+| --- | --- |
+| `app/RecipeVault.tsx` | The whole app: list, search, recipe page and pop-up sheets |
+| `app/globals.css` | All the styles |
+| `app/moveRecipes.ts` | Turns recipes into text and back, for moving them |
+| `app/oldSamples.ts` | Sample recipes from the first version, used to clean up old data |
+| `app/manifest.ts` | Home screen and Android sharing settings |
+| `app/layout.tsx` | Page title, icons and phone settings |
