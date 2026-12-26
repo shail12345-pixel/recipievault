@@ -13,7 +13,8 @@ export function recipesFromText(text: string): Recipe[] | null {
   try {
     const data = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
     if (data.app !== "recipevault" || !Array.isArray(data.recipes)) return null;
-    return data.recipes.filter(isRecipe);
+    // ai is about work in progress on the old phone or browser, so it isn't moved.
+    return data.recipes.filter(isRecipe).map((recipe: Recipe) => ({ ...recipe, ai: undefined }));
   } catch {
     return null;
   }

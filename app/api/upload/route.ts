@@ -1,38 +1,28 @@
-import { MAX_VIDEO_BYTES, MAX_VIDEO_MB, tooMany } from "../../lib/limits";
-import { aiProblem, fromOtherSite, problem } from "../../lib/server";
-import { createUploadLink, getVideo, isOurFile } from "../../lib/videoFile";
+import { databaseReady } from "../../lib/database";
+import { limitReached, MAX_VIDEO_BYTES, MAX_VIDEO_MB, tooFast } from "../../lib/limits";
+import { explain, fromOtherSite, problem } from "../../lib/server";
+import { createUploadLink } from "../../lib/videoFile";
 
 const VIDEO_TYPES = ["video/mp4", "video/mov", "video/webm", "video/3gpp"];
 
-// Step 1: the phone says how big the video is and gets a link to upload it to.
+// The phone says how big the video is and gets a link to upload it straight to Google.
 export async function POST(request: Request) {
   if (fromOtherSite(request)) return problem("Not allowed.", 403);
+  if (tooFast(request, "upload")) return problem("That was a lot at once. Wait a minute, then try again.", 429);
   const body = await request.json().catch(() => null);
   const { size, type } = body || {};
   if (!Number.isInteger(size) || size <= 0 || !VIDEO_TYPES.includes(type)) return problem("Please choose a video.", 400);
   if (size > MAX_VIDEO_BYTES) return problem(`This video is too big. The limit is ${MAX_VIDEO_MB} MB.`, 413);
 
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return problem("This isn't set up yet.", 503);
-  if (tooMany(request, "upload")) return problem("That's a lot of videos. Please try again in an hour.", 429);
+  if (!apiKey || !databaseReady()) return problem("AI recipes aren't set up yet.", 503);
 
   try {
-    return Response.json(await createUploadLink(size, type, new URL(request.headers.get("origin") || request.url).origin, apiKey));
+    const limit = await limitReached(request);
+    if (limit) return problem(limit, 429);
+    return Response.json(await createUploadLink(size, type, apiKey, new URL(request.headers.get("origin") || request.url).origin));
   } catch (error) {
-    return aiProblem("Starting the upload", error);
-  }
-}
-
-// Step 2: Google needs a moment to prepare the video, so the phone asks if it's ready.
-export async function GET(request: Request) {
-  if (fromOtherSite(request)) return problem("Not allowed.", 403);
-  const name = new URL(request.url).searchParams.get("name");
-  if (!isOurFile(name)) return problem("We couldn't find that video.", 400);
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return problem("This isn't set up yet.", 503);
-  try {
-    return Response.json({ state: (await getVideo(name, apiKey)).state });
-  } catch (error) {
-    return aiProblem("Checking the video", error);
+    const { message, status } = explain("Starting the upload", error);
+    return problem(message, status);
   }
 }

@@ -1,47 +1,47 @@
-import { MAX_VIDEO_BYTES, MAX_VIDEO_MB, MAX_VIDEO_MINUTES, tooMany } from "../../lib/limits";
-import { readRecipe, type VideoForAi } from "../../lib/readRecipe";
-import { aiProblem, fromOtherSite, problem } from "../../lib/server";
-import { deleteVideo, getVideo, isOurFile } from "../../lib/videoFile";
-import { cleanYouTubeUrl } from "../../lib/youtube";
+import { after } from "next/server";
+import { databaseReady, findCached, startJob } from "../../lib/database";
+import { LIMIT_MESSAGES, personToday, RECIPES_PER_PERSON, recipesPerDay, tooFast } from "../../lib/limits";
+import { runJob } from "../../lib/makeRecipe";
+import { explain, fromOtherSite, problem } from "../../lib/server";
+import { isOurFile } from "../../lib/videoFile";
+import { readVideoLink } from "../../lib/videoLink";
 
-// This code runs on the server, never in the browser. That keeps the AI key secret.
+// This code runs on the server, never in the browser. That keeps the keys secret.
 
-export const maxDuration = 60; // seconds; watching a video takes a while
+export const maxDuration = 300; // seconds, the most Vercel's free plan allows
 
-// Send { url } for a YouTube video, or { file } for a video uploaded through /api/upload.
+// Send { url } for a YouTube or Facebook video, or { file } for a video uploaded through /api/upload.
+// Answers { recipe } right away if we already have it. Otherwise it answers { job } and keeps working,
+// and the phone asks /api/recipe/status how that job is going.
 export async function POST(request: Request) {
   if (fromOtherSite(request)) return problem("Not allowed.", 403);
+  if (tooFast(request, "recipe")) return problem("That was a lot at once. Wait a minute, then try again.", 429);
 
   const body = await request.json().catch(() => null);
   const file: string = isOurFile(body?.file) ? body.file : "";
-  const youTubeUrl = typeof body?.url === "string" ? cleanYouTubeUrl(body.url) : "";
-  if (!file && !youTubeUrl) return problem("We can't open this link. Upload a recording of the video instead.", 400);
+  const link = typeof body?.url === "string" ? readVideoLink(body.url) : null;
+  if (!file && !link) return problem("We can't open this link. Upload a recording of the video instead.", 400);
 
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return problem("This isn't set up yet.", 503);
-  if (tooMany(request, "read")) return problem("That's a lot of videos. Please try again in an hour.", 429);
+  if (!apiKey || !databaseReady()) return problem("AI recipes aren't set up yet.", 503);
 
   try {
-    let video: VideoForAi = { uri: youTubeUrl };
-    if (file) {
-      const uploaded = await getVideo(file, apiKey);
-      // Check again here, because someone could skip the checks in the app.
-      const tooBig = uploaded.bytes > MAX_VIDEO_BYTES;
-      const tooLong = uploaded.seconds > MAX_VIDEO_MINUTES * 60;
-      if (tooBig || tooLong || uploaded.state !== "ACTIVE") {
-        await deleteVideo(file, apiKey);
-        if (tooBig) return problem(`This video is too big. The limit is ${MAX_VIDEO_MB} MB.`, 413);
-        if (tooLong) return problem(`This video is too long. The limit is ${MAX_VIDEO_MINUTES} minutes.`, 413);
-        return problem("We couldn't open this video. Please record it again.", 422);
+    if (link) {
+      const recipe = await findCached(link);
+      if (recipe) {
+        console.log(`Cache: found ${link.key}. Apify and Gemini weren't used.`);
+        return Response.json({ recipe });
       }
-      video = { uri: uploaded.uri, type: uploaded.type };
+      if (link.source === "facebook" && !process.env.APIFY_TOKEN) return problem("Facebook links aren't set up yet.", 503);
     }
 
-    const recipe = await readRecipe(video, apiKey);
-    if (file) await deleteVideo(file, apiKey);
-    if (!recipe.isRecipe) return problem("We couldn't find a recipe in this video. You can type it in yourself.", 422);
-    return Response.json(recipe);
+    const { outcome, job } = await startJob(link?.key || file, personToday(request), RECIPES_PER_PERSON, recipesPerDay());
+    if (outcome === "person_limit" || outcome === "total_limit") return problem(LIMIT_MESSAGES[outcome], 429);
+    if (!job) throw new Error("No job came back");
+    if (outcome === "started") after(() => runJob(job, link ? { link } : { file }, apiKey));
+    return Response.json({ job }, { status: 202 });
   } catch (error) {
-    return aiProblem("Reading the recipe", error);
+    const { message, status } = explain("Starting the recipe", error);
+    return problem(message, status);
   }
 }

@@ -1,6 +1,6 @@
 import { ingredientLine } from "./ingredients";
-import { MAX_VIDEO_BYTES, MAX_VIDEO_MB } from "./limits";
 import type { AiRecipe } from "./readRecipe";
+import { MAX_VIDEO_BYTES, MAX_VIDEO_MB } from "./videoLimits";
 
 // The phone's side of getting a recipe from a video. It talks to our server, and uploads videos to Google.
 
@@ -18,15 +18,50 @@ async function ask(path: string, signal: AbortSignal, body?: object) {
     : { signal });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
-    throw new Problem(result.error || "Something went wrong. Please try again.", ![413, 422].includes(response.status));
+    throw new Problem(result.error || "Something went wrong. Please try again.", result.canRetry ?? true);
   }
   return result;
 }
 
-// video is { url } for YouTube, or { file } for an uploaded video.
-export async function getRecipe(video: { url: string } | { file: string }, signal: AbortSignal): Promise<Draft> {
-  const recipe: AiRecipe = await ask("/api/recipe", signal, video);
+// Where a recipe from the AI is up to. It's saved with the recipe, so it survives closing the app.
+export type AiProgress = {
+  waiting?: boolean;
+  startedAt?: number;
+  job?: string; // the server's number for this job
+  file?: string; // the uploaded video, if there is one. Without it, we use the recipe's link
+  draft?: Draft; // finished, and ready to be checked
+  error?: string;
+  canRetry?: boolean;
+};
+
+function toDraft(recipe: AiRecipe): Draft {
   return { name: recipe.name, ingredients: recipe.ingredients.map(ingredientLine), steps: recipe.steps };
+}
+
+const GIVE_UP_MS = 7 * 60 * 1000;
+
+// Asks the server once and returns what changed. If the same video is asked for twice, the server
+// joins it to the job that's already running, so it's safe to ask again after losing the connection.
+export async function checkProgress(progress: AiProgress, url: string): Promise<AiProgress> {
+  const { job, file, startedAt = 0 } = progress;
+  const signal = AbortSignal.timeout(30_000);
+  try {
+    const result = job
+      ? await ask(`/api/recipe/status?job=${job}`, signal)
+      : await ask("/api/recipe", signal, file ? { file } : { url });
+    if (result.recipe) return { draft: toDraft(result.recipe) };
+    if (result.failed) return { file, error: result.failed.message, canRetry: result.failed.canRetry };
+    return job ? progress : { ...progress, job: result.job };
+  } catch (error) {
+    // The recipe is still being made on the server, so one failed check isn't a reason to stop.
+    const keepTrying = (job || !(error instanceof Problem)) && Date.now() - startedAt < GIVE_UP_MS;
+    if (keepTrying) return progress;
+    return {
+      file,
+      error: error instanceof Problem ? error.message : "No answer. Check your internet and try again.",
+      canRetry: error instanceof Problem ? error.canRetry : true,
+    };
+  }
 }
 
 // Google's name for each kind of video. iPhones call theirs "quicktime" or .mov.
@@ -65,15 +100,4 @@ function sendFile(url: string, file: File, signal: AbortSignal, onProgress: (per
     signal.addEventListener("abort", () => upload.abort());
     upload.send(file);
   });
-}
-
-// Google needs a little time to prepare a video after it's uploaded.
-export async function waitUntilReady(name: string, signal: AbortSignal) {
-  for (let tries = 0; tries < 40; tries++) {
-    const { state } = await ask(`/api/upload?name=${encodeURIComponent(name)}`, signal);
-    if (state !== "PROCESSING") return; // the server checks whether it can be used
-    await new Promise((resolve) => setTimeout(resolve, 3000));
-    signal.throwIfAborted();
-  }
-  throw new Problem("This video is taking too long to get ready. Please try again.");
 }
